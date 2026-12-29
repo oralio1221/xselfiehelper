@@ -1,32 +1,60 @@
 (() => {
-if (window.__xbypassInjected) {
+if (window.__xselfiehelperInjected) {
   return;
 }
-window.__xbypassInjected = true;
+window.__xselfiehelperInjected = true;
+
+//
+// xselfiehelper - selfie age-verification helper (v1.4.4)
+//
+// Flow:
+//  1. On toolbar click, capture auth headers from the page's viewer_context XHR.
+//  2. Probe legacy direct upload (upload.x.com command=INIT); it answers 403 now.
+//  3. Assisted mode: attach the selfie in X's own composer. watcher.js (always-on,
+//     main world) records the media_id X's own uploader produced - even if the
+//     image was attached BEFORE this helper was opened. We consume it and call
+//     StartSelfieAgeVerificationMutation, then poll the status.
+//  4. UI is a small non-blocking corner panel so the composer stays reachable.
+//
 
 let authHeaders;
+let uploadMode = null; // 'direct' | 'assisted'
 
-// Create a dummy container to hold the modal HTML
 const terminalContainer = document.createElement('span');
 
-// Use innerHTML to build the modal. IDs are added for easy selection.
 terminalContainer.innerHTML = `
-    <div style="position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.5); z-index: 9999; display: flex; align-items: center; justify-content: center;">
-        <div style="background: #222; border-radius: 10px; box-shadow: 0 4px 32px rgba(0,0,0,0.8); width: 75vw; height: 50vh; display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 20px;">
-            <textarea readonly style="width: 100%; height: 100%; background: #000; color: #00FF00; font-family: monospace; font-size: 1.1em; border: none; resize: none; outline: none; padding: 10px; box-sizing: border-box;"></textarea>
-            <button disabled style="background-color: white; border: white 5px solid; border-radius: 5px; width: 100%; text-align: center;">...</button>
-            <input type="file" style="display: none" accept="image/jpeg">
+    <div id="xshPanel" style="position: fixed; right: 12px; bottom: 12px; width: 420px; max-width: 92vw; z-index: 2147483647; background: #1b1b1b; border: 1px solid #444; border-radius: 10px; box-shadow: 0 4px 24px rgba(0,0,0,0.6); font-family: monospace; display: flex; flex-direction: column;">
+        <div style="display: flex; justify-content: space-between; align-items: center; padding: 4px 10px; background: #2a2a2a; border-radius: 10px 10px 0 0;">
+            <span style="color: #00ff00; font-size: 12px;">xselfiehelper</span>
+            <button id="xshToggle" type="button" style="background: #444; color: #fff; border: none; border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer;">hide</button>
+        </div>
+        <div id="xshBody" style="display: flex; flex-direction: column; padding: 8px; gap: 6px;">
+            <textarea id="xshLog" readonly style="width: 100%; height: 120px; background: #000; color: #00ff00; font-family: monospace; font-size: 11px; border: none; resize: vertical; outline: none; padding: 8px; box-sizing: border-box;"></textarea>
+            <button id="xshAction" type="button" disabled style="background-color: white; color: #000; border: white 3px solid; border-radius: 5px; width: 100%; text-align: center; padding: 4px; font-size: 13px; cursor: pointer;">...</button>
+            <input id="xshFile" type="file" style="display: none" accept="image/jpeg">
         </div>
     </div>
 `;
 
-// Append the modal to the body and get handles to the elements
 const mountRoot = document.body || document.documentElement;
 mountRoot.appendChild(terminalContainer);
-let logBox = terminalContainer.querySelector('textarea');
-let actionButton = terminalContainer.querySelector('button');
 
-let filePickerInput = terminalContainer.querySelector('input[type="file"]');
+let logBox = terminalContainer.querySelector('#xshLog');
+let actionButton = terminalContainer.querySelector('#xshAction');
+let filePickerInput = terminalContainer.querySelector('#xshFile');
+let toggleButton = terminalContainer.querySelector('#xshToggle');
+let bodyBox = terminalContainer.querySelector('#xshBody');
+
+let panelCollapsed = false;
+toggleButton.onclick = () => {
+    panelCollapsed = !panelCollapsed;
+    bodyBox.style.display = panelCollapsed ? 'none' : 'flex';
+    toggleButton.innerText = panelCollapsed ? 'show' : 'hide';
+};
+
+// The panel is a small fixed box in the corner - not a fullscreen overlay - so
+// the page behind it stays fully clickable. Only its own area receives events.
+
 filePickerInput.onchange = async function() {
     actionButton.disabled = true;
     if (filePickerInput.files.length == 1) {
@@ -47,105 +75,394 @@ function appendLog(line) {
     logBox.scrollTo(0, 1e6);
 }
 
-appendLog('Installing XMLHttpRequest hook');
+function hasHeaderLoose(headers, name) {
+    const lower = name.toLowerCase();
+    return Object.keys(headers).some(k => k.toLowerCase() === lower);
+}
+
+function deleteHeaderLoose(headers, name) {
+    const lower = name.toLowerCase();
+    for (const k of Object.keys(headers)) {
+        if (k.toLowerCase() === lower) delete headers[k];
+    }
+}
+
+//
+// 1) Header capture from viewer_context XHR. Non-destructive: every request
+// passes through untouched.
+//
 
 const originalXhrOpen = XMLHttpRequest.prototype.open;
 const originalXhrSetRequestHeader = XMLHttpRequest.prototype.setRequestHeader;
+const originalXhrSend = XMLHttpRequest.prototype.send;
 
 XMLHttpRequest.prototype.open = function (method, url, ...args) {
-    if (url.toString().endsWith('/graphql/viewer_context.json')) {
-        this._requestHeaders = {};
+    this._xselfiehelperUrl = String(url);
+    if (this._xselfiehelperUrl.includes('/i/api/')) {
+        this._xselfiehelperHeaders = {};
     }
     return originalXhrOpen.apply(this, [method, url, ...args]);
 };
 
 XMLHttpRequest.prototype.setRequestHeader = function (header, value) {
-    if (this._requestHeaders && header.toLowerCase() != 'content-type') {
-        this._requestHeaders[header] = value;
+    if (this._xselfiehelperHeaders && header.toLowerCase() != 'content-type') {
+        this._xselfiehelperHeaders[header] = value;
     }
     return originalXhrSetRequestHeader.apply(this, [header, value]);
 };
 
-XMLHttpRequest.prototype.send = function () {
-    if (this._requestHeaders && window._onXhrIntercepted) {
-        window._onXhrIntercepted(this._requestHeaders);
-        window._onXhrIntercepted = null;
+XMLHttpRequest.prototype.send = function (body) {
+    if (this._xselfiehelperHeaders && window._onXhrIntercepted && !window._xselfiehelperHeadersDone) {
+        // First observed internal API call: bootstrap headers.
+        window._onXhrIntercepted({ ...this._xselfiehelperHeaders });
+        window._xselfiehelperHeadersDone = true;
+        this._xselfiehelperHeaders = null;
+        return originalXhrSend.apply(this, [body]);
     }
-    // Do not really perform calls, to avoid the app from refreshing the bearer token while we work
+
+    if (this._xselfiehelperHeaders && window._xselfiehelperHeadersDone && authHeaders) {
+        try {
+            const fresh = this._xselfiehelperHeaders;
+            if (hasHeaderLoose(fresh, 'authorization')) {
+                deleteHeaderLoose(fresh, 'content-type');
+                const merged = { ...authHeaders };
+                for (const k of Object.keys(fresh)) merged[k] = fresh[k];
+                authHeaders = merged;
+            } else {
+                for (const k of Object.keys(fresh)) {
+                    if (!hasHeaderLoose(authHeaders, k)) authHeaders[k] = fresh[k];
+                }
+            }
+        } catch (e) {}
+        this._xselfiehelperHeaders = null;
+    }
+
+    return originalXhrSend.apply(this, [body]);
 };
 
-appendLog('Waiting for authentication headers');
+//
+// 2) Media-id consumption (assisted mode). watcher.js keeps recording ids in
+//    window.__xselfiehelperMediaIds, including ids from uploads made before click.
+//
 
-window._onXhrIntercepted = (headers) => {
-    window._onXhrIntercepted = null;
-    authHeaders = headers;
-    appendLog('Got headers! Pick an image now');
+let consumedMediaIds = new Set();
+let mutationStarted = false;
 
-    actionButton.disabled = false;
-    actionButton.onclick = () => {
-        filePickerInput.click();
+const READY_TIMEOUT_MS = 8000;
+const READY_POLL_MS = 300;
+
+window.__xselfiehelperOnMediaId = (id) => {
+    if (uploadMode === 'assisted') {
+        scheduleMediaId(id, 'live');
+    }
+};
+
+// A media id captured from INIT is NOT usable yet: X allocated the id before the
+// bytes were uploaded, and calling the verification mutation with an unfinished
+// media made the backend answer "Internal server error 500". We now wait until
+// the watcher reports the media as finalized (state.ready) before mutating.
+function scheduleMediaId(id, source) {
+    if (!id || consumedMediaIds.has(id)) return;
+    consumedMediaIds.add(id);
+    appendLog(`Media id captured (${source}): ${id}`);
+
+    const started = Date.now();
+    const check = () => {
+        const state = (window.__xselfiehelperMediaStates || {})[id];
+        if (state && state.ready) {
+            proceed(`Media ${id} finalized (waited ${Date.now() - started} ms).`);
+        } else if (Date.now() - started > READY_TIMEOUT_MS) {
+            proceed(`Media ${id} readiness not observed after ${READY_TIMEOUT_MS} ms - proceeding anyway.`);
+        } else {
+            setTimeout(check, READY_POLL_MS);
+        }
     };
-    actionButton.innerText = "Pick a selfie image";
+
+    const proceed = (why) => {
+        appendLog(why);
+        if (uploadMode !== 'assisted' || mutationStarted) return;
+        mutationStarted = true;
+        appendLog('Using that media id for age verification...');
+        startAgeVerification(id);
+    };
+
+    check();
 }
 
-async function uploadImage(image) {
-    appendLog('Uploading image...')
+//
+// 3) Bridge to background for direct-upload probes.
+//
 
-    appendLog(' - Initializing...')
-    let initResponse;
+let msgSeq = 0;
+
+function xshUpload(request) {
+    return new Promise((resolve, reject) => {
+        const id = ++msgSeq;
+
+        const onMessage = (event) => {
+            const data = event.data;
+            if (!data || data.__xselfiehelper !== true || data.replyTo !== id) return;
+            cleanup();
+            resolve(data);
+        };
+
+        const timer = setTimeout(() => {
+            cleanup();
+            reject(new Error(
+                'Timed out talking to the extension bridge. Reload this tab and make sure ' +
+                'the extension is loaded/enabled, then click its icon again.'
+            ));
+        }, 20000);
+
+        function cleanup() {
+            clearTimeout(timer);
+            window.removeEventListener('message', onMessage);
+        }
+
+        window.addEventListener('message', onMessage);
+        window.postMessage({ __xselfiehelper: true, id, request }, window.location.origin);
+    });
+}
+
+async function probeDirectInit(headers) {
     try {
-        initResponse = await fetch(`https://upload.x.com/i/media/upload.json?command=INIT&total_bytes=${image.size}&media_type=${encodeURIComponent(image.type)}&media_category=tweet_image`, {
-            method: "POST",
-            headers: authHeaders,
-            credentials: 'include'
+        const r = await xshUpload({
+            op: 'init',
+            totalBytes: 72822,
+            mediaType: 'image/jpeg',
+            headers,
         });
-        initResponse = await initResponse.json();
+        if (!r.ok) return { status: 0, error: r.error };
+        return { status: r.status, body: r.body };
     } catch (e) {
-        appendLog(`Failed to initialize upload: ${e}. Aborting.`);
-        console.error('Failed to initialize upload', e);
-        actionButton.disabled = false;
+        return { status: 0, error: String((e && e.message) || e) };
+    }
+}
+
+//
+// 4) Main flow
+//
+
+appendLog('Installing hooks (header capture; upload watcher is always on)');
+appendLog('Waiting for headers (scroll the timeline or open any post to force an API call)...');
+
+window._onXhrIntercepted = (headers) => {
+    bootstrapHeaders(headers, 'captured from the page XHR');
+};
+
+// v1.4.4: header acquisition no longer depends on a single source. Order:
+//   a) the page's own XHR headers (classic path),
+//   b) headers from a fetch() call to /i/api/ (some builds use fetch),
+//   c) after 4 s without any: synthesize from the readable ct0 cookie plus the
+//      public web bearer token (the same combo third-party web clients use).
+async function bootstrapHeaders(headers, source) {
+    if (window.__xselfiehelperBootstrapped || !headers) return;
+    window.__xselfiehelperBootstrapped = true;
+    window._onXhrIntercepted = null;
+    window._xselfiehelperHeadersDone = true;
+    authHeaders = headers;
+    appendLog(`Got headers (${source})! Probing the direct upload endpoint...`);
+
+    let probe = await probeDirectInit({ ...headers });
+    appendLog(` - Probe A (all captured headers): HTTP ${probe.status}${probe.error ? ' / ' + probe.error : ''}`);
+
+    if (probe.status === 200) {
+        uploadMode = 'direct';
+        enableDirectMode(headers);
         return;
     }
 
-    const mediaId = initResponse.media_id_string;
-    if (!mediaId) {
-        appendLog(`Failed to get media ID from init: ${JSON.stringify(initResponse)}`);
-        actionButton.disabled = false;
+    const stripped = { ...headers };
+    deleteHeaderLoose(stripped, 'x-client-transaction-id');
+    probe = await probeDirectInit(stripped);
+    if (probe.status === 200) {
+        appendLog(' - Probe B (without x-client-transaction-id): HTTP 200');
+        uploadMode = 'direct';
+        enableDirectMode(stripped);
         return;
+    }
+    appendLog(` - Probe B (without x-client-transaction-id): HTTP ${probe.status}${probe.error ? ' / ' + probe.error : ''}`);
+
+    uploadMode = 'assisted';
+    enableAssistedMode();
+}
+
+// (b) fetch-based capture: some X builds perform their internal API calls with
+// fetch() instead of XHR. Same rule: only while we are still waiting.
+const origFetchForHeaders = window.fetch;
+window.fetch = function (input, init) {
+    try {
+        if (!window.__xselfiehelperBootstrapped) {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            if (url.includes('/i/api/')) {
+                const src = (init && init.headers) || (input && input.headers);
+                if (src) {
+                    const h = {};
+                    new Headers(src).forEach((v, k) => {
+                        if (k.toLowerCase() !== 'content-type') h[k] = v;
+                    });
+                    if (hasHeaderLoose(h, 'authorization')) {
+                        bootstrapHeaders(h, 'captured from a page fetch()');
+                    }
+                }
+            }
+        }
+    } catch (e) {}
+    return origFetchForHeaders.apply(this, arguments);
+};
+
+// (c) last-resort synthesis: ct0 (readable cookie) + the public web bearer token.
+function synthesizeHeaders() {
+    const m = /(?:^|;\s*)ct0=([^;]+)/.exec(document.cookie || '');
+    if (!m) return null;
+    const ct0 = decodeURIComponent(m[1]);
+    if (!ct0) return null;
+    return {
+        'authorization': 'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA',
+        'x-csrf-token': ct0,
+        'x-twitter-active-user': 'yes',
+        'x-twitter-auth-type': 'OAuth2Session',
+        'x-twitter-client-language': 'en',
+    };
+}
+
+setTimeout(() => {
+    if (window.__xselfiehelperBootstrapped) return;
+    const h = synthesizeHeaders();
+    if (h) {
+        bootstrapHeaders(h, 'fallback: ct0 cookie + public web bearer');
+    } else {
+        appendLog('Still waiting: no API call seen and no ct0 cookie readable.');
+        appendLog('Scroll the timeline, open a post, or reload this tab and click the icon again.');
+    }
+}, 4000);
+
+setTimeout(() => {
+    if (!window.__xselfiehelperBootstrapped) {
+        appendLog('Still no headers after 12 s - scroll the timeline or open any post');
+        appendLog('to force X to make an API call; capture will happen automatically.');
+    }
+}, 12000);
+
+function enableDirectMode(headers) {
+    appendLog('Direct upload works. Pick an image below.');
+    actionButton.disabled = false;
+    actionButton.innerText = 'Pick a selfie image';
+    actionButton.onclick = () => filePickerInput.click();
+    authHeaders = headers;
+}
+
+function enableAssistedMode() {
+    appendLog('Direct upload is blocked (HTTP 403). ASSISTED mode:');
+    appendLog('  1) Open the composer and attach your selfie JPEG (do NOT publish).');
+    appendLog('  2) The helper grabs the media id automatically.');
+    appendLog('  3) On SUCCESS, close the composer and discard the draft.');
+    appendLog('This panel is small; it does not block the page. You can also attach');
+    appendLog('the photo FIRST and click the icon afterwards - already-observed');
+    appendLog('uploads in this tab are reused.');
+    actionButton.disabled = true;
+    actionButton.innerText = 'Waiting for an image upload in this tab...';
+
+    // Reuse any media id recorded before the helper was opened (upload-before-click
+    // flow or a different moment in the same tab).
+    const existing = (window.__xselfiehelperMediaIds || []);
+    if (existing.length) {
+        appendLog(`Found ${existing.length} previously observed media id(s) in this tab.`);
+        scheduleMediaId(existing[existing.length - 1], 'previously observed in this tab');
+    }
+}
+
+// --- Direct upload (only reachable when probes returned HTTP 200) ---
+
+async function uploadImage(image) {
+    appendLog(`Uploading image (${image.size} bytes, ${image.type})...`);
+
+    appendLog(' - Initializing...');
+    let initResult;
+    try {
+        initResult = await xshUpload({
+            op: 'init',
+            totalBytes: image.size,
+            mediaType: image.type,
+            headers: authHeaders,
+        });
+    } catch (e) {
+        appendLog(`Failed to initialize upload: ${e.message}. Aborting.`);
+        processFailed();
+        return null;
+    }
+
+    if (!initResult.ok) {
+        appendLog(`Background error during INIT: ${initResult.error}. Aborting.`);
+        processFailed();
+        return null;
+    }
+
+    appendLog(` - INIT responded HTTP ${initResult.status}`);
+    let initData;
+    try {
+        initData = JSON.parse(initResult.body);
+    } catch (e) {
+        appendLog(`INIT returned non-JSON body:\n${String(initResult.body).slice(0, 300)}`);
+        processFailed();
+        return null;
+    }
+
+    if (initData.errors) {
+        appendLog(`INIT reported errors: ${JSON.stringify(initData.errors)}`);
+    }
+
+    const mediaId = initData.media_id_string || initData.media_id;
+    if (!mediaId) {
+        appendLog(`Failed to get media ID from init: ${JSON.stringify(initData).slice(0, 500)}`);
+        processFailed();
+        return null;
     }
 
     appendLog(` - Initialized, media ID: ${mediaId}. Uploading...`);
-    const appendFormData = new FormData();
-    appendFormData.append('media', image);
-    appendFormData.append('command', 'APPEND');
-    appendFormData.append('media_id', mediaId);
-    appendFormData.append('segment_index', '0');
-
+    let appendResult;
     try {
-        await fetch("https://upload.x.com/i/media/upload.json", {
-            method: "POST",
+        appendResult = await xshUpload({
+            op: 'append',
+            mediaId,
+            mediaType: image.type,
+            file: image,
             headers: authHeaders,
-            body: appendFormData,
-            credentials: 'include'
         });
     } catch (e) {
-        appendLog(`Failed to append image data: ${e}. Aborting.`);
-        console.error('Failed to append image data', e);
+        appendLog(`Failed to append image data: ${e.message}. Aborting.`);
+        processFailed();
         return null;
     }
+
+    if (!appendResult.ok) {
+        appendLog(`Background error during APPEND: ${appendResult.error}. Aborting.`);
+        processFailed();
+        return null;
+    }
+    appendLog(` - APPEND responded HTTP ${appendResult.status}`);
 
     appendLog(' - Finalizing...');
+    let finalizeResult;
     try {
-        await fetch(`https://upload.x.com/i/media/upload.json?command=FINALIZE&media_id=${mediaId}`, {
-            method: "POST",
+        finalizeResult = await xshUpload({
+            op: 'finalize',
+            mediaId,
             headers: authHeaders,
-            credentials: 'include'
         });
     } catch (e) {
-        appendLog(`Failed to finalize upload: ${e}. Aborting.`);
-        console.error('Failed to finalize upload', e);
+        appendLog(`Failed to finalize upload: ${e.message}. Aborting.`);
+        processFailed();
         return null;
     }
+
+    if (!finalizeResult.ok) {
+        appendLog(`Background error during FINALIZE: ${finalizeResult.error}. Aborting.`);
+        processFailed();
+        return null;
+    }
+    appendLog(` - FINALIZE responded HTTP ${finalizeResult.status}`);
+
     appendLog('Successfully uploaded');
     return mediaId;
 }
@@ -155,11 +472,21 @@ async function performValidation(image) {
 
     const mediaId = await uploadImage(image);
     if (!mediaId) {
-        processFailed();
-        return false;
+        return;
     }
+    startAgeVerification(mediaId);
+}
+
+// --- Shared: age verification mutation + polling ---
+
+async function startAgeVerification(fullMediaId, attempt) {
+    attempt = attempt || 1;
+    appendLog(`Calling StartSelfieAgeVerificationMutation... (attempt ${attempt})`);
+
+    const mediaId = String(fullMediaId).split('_')[0];
 
     let selfieRequest;
+    let selfieStatus;
     try {
         selfieRequest = await fetch("https://x.com/i/api/graphql/PNS64VQh2A8sOThhLUZGww/StartSelfieAgeVerificationMutation", {
             headers: {
@@ -170,10 +497,11 @@ async function performValidation(image) {
             method: "POST",
             credentials: 'include'
         });
+        selfieStatus = selfieRequest.status;
+        appendLog(` - Mutation responded HTTP ${selfieStatus}`);
         selfieRequest = await selfieRequest.json();
     } catch (e) {
         appendLog(`Fetch failed ${e}. Aborting.`);
-        console.error('Fetch failed', e);
         processFailed();
         return;
     }
@@ -182,15 +510,28 @@ async function performValidation(image) {
     if (selfieErrors && selfieErrors.length) {
         appendLog('Backend reported errors:');
         for (const line of selfieErrors) {
-            appendLog(' - ' + line);
+            appendLog(' - ' + JSON.stringify(line));
         }
+        appendLog('Full response: ' + JSON.stringify(selfieRequest).slice(0, 800));
+
+        // Transient 5xx from the verification backend: retry a couple of times.
+        const joined = selfieErrors.join(' ');
+        if (/500|internal server error/i.test(joined) && attempt < 3) {
+            appendLog(`Transient backend error - retrying in 2.5 s (attempt ${attempt + 1})...`);
+            setTimeout(() => {
+                startAgeVerification(fullMediaId, attempt + 1);
+            }, 2500);
+            return;
+        }
+
         processFailed();
         return;
     }
 
     const transactionId = selfieRequest.data?.start_selfie_age_verification?.transaction_id;
     if (!transactionId) {
-        appendLog('Backend reported no error but also no transaction ID?')
+        appendLog('Backend reported no error but also no transaction ID?');
+        appendLog('Full response: ' + JSON.stringify(selfieRequest).slice(0, 800));
         processFailed();
         return;
     }
@@ -202,6 +543,12 @@ async function performValidation(image) {
 }
 
 async function checkTransactionResult(transactionId, attempt) {
+    if (attempt > 60) {
+        appendLog('Verification still not complete after 60 attempts. Aborting.');
+        processFailed();
+        return;
+    }
+
     appendLog(`Fetching status, attempt ${attempt}...`);
 
     let resultRequest;
@@ -215,10 +562,10 @@ async function checkTransactionResult(transactionId, attempt) {
             method: "POST",
             credentials: 'include'
         });
+        appendLog(` - Status responded HTTP ${resultRequest.status}`);
         resultRequest = await resultRequest.json();
     } catch (e) {
         appendLog('Fetch failed: ' + e + ". Aborting.");
-        console.error('Fetch failed', e);
         processFailed();
         return;
     }
@@ -237,23 +584,35 @@ async function checkTransactionResult(transactionId, attempt) {
             appendLog('***************');
             appendLog('*** SUCCESS ***');
             appendLog('***************');
+            if (uploadMode === 'assisted') {
+                appendLog('Close the composer and discard the draft now.');
+            }
             actionButton.innerText = 'Reload page';
             actionButton.onclick = () => {
                 location.reload();
             }
             actionButton.disabled = false;
         } else {
+            appendLog('Verification completed but age was NOT verified.');
+            appendLog('Full response: ' + JSON.stringify(resultRequest.data?.selfie_age_verification_status).slice(0, 600));
             processFailed();
         }
     } else {
-        appendLog('Unknown status. Aborting.')
+        appendLog('Unknown status. Full response: ' + JSON.stringify(resultRequest.data).slice(0, 600));
         processFailed();
     }
 }
 
 function processFailed() {
-    actionButton.disabled = false;
-    appendLog('The process failed. You can choose now another image and retry.');
+    if (uploadMode === 'assisted') {
+        mutationStarted = false;
+        appendLog('The process failed. Attach another image in the composer and retry.');
+    } else {
+        actionButton.disabled = false;
+        appendLog('The process failed. You can retry with another image.');
+        appendLog('(If it keeps failing at INIT with a network error, an ad blocker or');
+        appendLog(' DNS-level filter may be blocking upload.x.com.)');
+    }
 }
 
 })();

@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "X Bypass",
-  "short_name": "xbypass",
-  "version": "1.3.0",
-  "description": "Disables the age assurance flow on x.com. Click the icon for the alternative selfie upload helper.",
-  "author": "vurzumm",
-  "homepage_url": "https://github.com/Animus-exe/xbypass",
+  "name": "xselfiehelper",
+  "short_name": "xselfiehelper",
+  "version": "1.4.4",
+  "description": "Selfie upload helper for X's age verification flow on x.com. Click the icon to start.",
+  "author": "oralio1221",
+  "homepage_url": "https://github.com/oralio1221/xselfiehelper",
   "minimum_chrome_version": "111",
   "permissions": ["scripting", "activeTab"],
   "host_permissions": [
@@ -23,7 +23,7 @@
         "https://twitter.com/*",
         "https://*.twitter.com/*"
       ],
-      "js": ["hook.js"],
+      "js": ["watcher.js"],
       "run_at": "document_start",
       "world": "MAIN"
     }
@@ -37,7 +37,7 @@
     }
   },
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "./background.js"
   },
   "icons": {
     "16": "icons/icon16.png",
@@ -46,7 +46,7 @@
   },
   "browser_specific_settings": {
     "gecko": {
-      "id": "xbypass@vurzumm",
+      "id": "xselfiehelper@oralio1221",
       "strict_min_version": "128.0"
     }
   }
