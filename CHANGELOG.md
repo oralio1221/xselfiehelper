@@ -2,6 +2,27 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.4.6] - 2026-12-30
+
+### Fixed
+- Direct upload now validates HTTP 2xx responses for INIT, APPEND and FINALIZE
+  instead of treating any HTTP error as success. Pending FINALIZE processing is
+  polled via the media STATUS command before starting age verification.
+- Firefox support: uploading the selfie in direct mode failed in APPEND with
+  "Permission denied to access property constructor" when reading the
+  cross-compartment `File` received from the MAIN world. `bridge.js` now falls
+  back to `FileReader` when `arrayBuffer()` cannot read the wrapped blob.
+- GraphQL mutation requests now build their JSON body with `JSON.stringify` and
+  drop the request-specific `x-client-transaction-id` captured from earlier
+  page requests.
+- Header capture now ignores unauthenticated `/i/api/` XHRs, so a public/guest
+  request cannot consume the bootstrap and block header acquisition.
+- `watcher.js` now extracts media ids from GraphQL-only responses
+  (`{ data: { id } }`) and registers FINALIZE-by-URL ids in the observed media
+  list so the helper receives them.
+- Assisted mode recovers from a failed verification by offering a "Retry with
+  the same image" action instead of permanently marking the media id consumed.
+
 ## [1.4.5] - 2026-12-29
 
 ### Fixed

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "xselfiehelper",
   "short_name": "xselfiehelper",
-  "version": "1.4.5",
+  "version": "1.4.6",
   "description": "Selfie upload helper for X's age verification flow on x.com. Click the icon to start.",
   "author": "oralio1221",
   "homepage_url": "https://github.com/oralio1221/xselfiehelper",

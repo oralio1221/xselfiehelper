@@ -51,6 +51,9 @@ async function doFetch(request) {
   } else if (request.op === 'finalize') {
     url = `${UPLOAD_BASE}?command=FINALIZE&media_id=${encodeURIComponent(String(request.mediaId))}`;
     options = { method: 'POST', headers: request.headers, credentials: 'include' };
+  } else if (request.op === 'status') {
+    url = `${UPLOAD_BASE}?command=STATUS&media_id=${encodeURIComponent(String(request.mediaId))}`;
+    options = { method: 'GET', headers: request.headers, credentials: 'include' };
   } else {
     throw new Error(`Unknown operation: ${request.op}`);
   }

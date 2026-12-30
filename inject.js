@@ -5,7 +5,7 @@ if (window.__xselfiehelperInjected) {
 window.__xselfiehelperInjected = true;
 
 //
-// xselfiehelper - selfie age-verification helper (v1.4.5)
+// xselfiehelper - selfie age-verification helper (v1.4.6)
 //
 // Flow:
 //  1. On toolbar click, capture auth headers from the page's viewer_context XHR.
@@ -113,9 +113,13 @@ XMLHttpRequest.prototype.setRequestHeader = function (header, value) {
 
 XMLHttpRequest.prototype.send = function (body) {
     if (this._xselfiehelperHeaders && window._onXhrIntercepted && !window._xselfiehelperHeadersDone) {
-        // First observed internal API call: bootstrap headers.
-        window._onXhrIntercepted({ ...this._xselfiehelperHeaders });
-        window._xselfiehelperHeadersDone = true;
+        // Only authenticated internal API calls are useful for bootstrapping.
+        // A public/guest /i/api/ request has no authorization header and would
+        // otherwise lock out the fallback header synthesis.
+        if (hasHeaderLoose(this._xselfiehelperHeaders, 'authorization')) {
+            window._onXhrIntercepted({ ...this._xselfiehelperHeaders });
+            window._xselfiehelperHeadersDone = true;
+        }
         this._xselfiehelperHeaders = null;
         return originalXhrSend.apply(this, [body]);
     }
@@ -147,6 +151,7 @@ XMLHttpRequest.prototype.send = function (body) {
 
 let consumedMediaIds = new Set();
 let mutationStarted = false;
+let activeMediaId = null;
 
 const READY_TIMEOUT_MS = 8000;
 const READY_POLL_MS = 300;
@@ -182,6 +187,7 @@ function scheduleMediaId(id, source) {
         appendLog(why);
         if (uploadMode !== 'assisted' || mutationStarted) return;
         mutationStarted = true;
+        activeMediaId = id;
         appendLog('Using that media id for age verification...');
         startAgeVerification(id);
     };
@@ -390,6 +396,57 @@ function enableAssistedMode() {
 
 // --- Direct upload (only reachable when probes returned HTTP 200) ---
 
+function isHttpOk(status) {
+    return typeof status === 'number' && status >= 200 && status < 300;
+}
+
+function graphqlHeaders() {
+    const headers = { ...authHeaders, 'content-type': 'application/json' };
+    // x-client-transaction-id is request-specific; reusing a captured one on a
+    // different request can be rejected. It is optional for these endpoints.
+    deleteHeaderLoose(headers, 'x-client-transaction-id');
+    return headers;
+}
+
+async function waitForDirectMediaReady(mediaId) {
+    for (let attempt = 0; attempt < 60; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        let statusResult;
+        try {
+            statusResult = await xshUpload({
+                op: 'status',
+                mediaId,
+                headers: authHeaders,
+            });
+        } catch (e) {
+            appendLog(`Failed to check media status: ${e.message}`);
+            return false;
+        }
+        if (!statusResult.ok || !isHttpOk(statusResult.status)) {
+            appendLog(`STATUS failed: HTTP ${statusResult.status}${statusResult.error ? ' / ' + statusResult.error : ''}`);
+            return false;
+        }
+        let data;
+        try {
+            data = JSON.parse(statusResult.body);
+        } catch (e) {
+            continue;
+        }
+        const state = data && data.processing_info && data.processing_info.state;
+        if (!state || state === 'succeeded') {
+            appendLog(' - Media processing complete.');
+            return true;
+        }
+        if (state === 'failed') {
+            appendLog(` - Media processing failed: ${JSON.stringify(data.processing_info).slice(0, 300)}`);
+            return false;
+        }
+        appendLog(` - Media processing state: ${state}`);
+    }
+    appendLog('Media processing timed out.');
+    return false;
+}
+
 async function uploadImage(image) {
     appendLog(`Uploading image (${image.size} bytes, ${image.type})...`);
 
@@ -415,6 +472,11 @@ async function uploadImage(image) {
     }
 
     appendLog(` - INIT responded HTTP ${initResult.status}`);
+    if (!isHttpOk(initResult.status)) {
+        appendLog(`INIT failed with HTTP ${initResult.status}: ${String(initResult.body || '').slice(0, 300)}`);
+        processFailed();
+        return null;
+    }
     let initData;
     try {
         initData = JSON.parse(initResult.body);
@@ -457,6 +519,11 @@ async function uploadImage(image) {
         return null;
     }
     appendLog(` - APPEND responded HTTP ${appendResult.status}`);
+    if (!isHttpOk(appendResult.status)) {
+        appendLog(`APPEND failed with HTTP ${appendResult.status}: ${String(appendResult.body || '').slice(0, 300)}`);
+        processFailed();
+        return null;
+    }
 
     appendLog(' - Finalizing...');
     let finalizeResult;
@@ -478,6 +545,25 @@ async function uploadImage(image) {
         return null;
     }
     appendLog(` - FINALIZE responded HTTP ${finalizeResult.status}`);
+    if (!isHttpOk(finalizeResult.status)) {
+        appendLog(`FINALIZE failed with HTTP ${finalizeResult.status}: ${String(finalizeResult.body || '').slice(0, 300)}`);
+        processFailed();
+        return null;
+    }
+
+    let finalizeData = null;
+    try {
+        finalizeData = JSON.parse(finalizeResult.body);
+    } catch (e) {}
+    const finalizeState = finalizeData && finalizeData.processing_info && finalizeData.processing_info.state;
+    if (finalizeState && finalizeState !== 'succeeded') {
+        appendLog(` - FINALIZE processing state: ${finalizeState}`);
+        const ready = await waitForDirectMediaReady(mediaId);
+        if (!ready) {
+            processFailed();
+            return null;
+        }
+    }
 
     appendLog('Successfully uploaded');
     return mediaId;
@@ -505,11 +591,8 @@ async function startAgeVerification(fullMediaId, attempt) {
     let selfieStatus;
     try {
         selfieRequest = await fetch(`${window.location.origin}/i/api/graphql/PNS64VQh2A8sOThhLUZGww/StartSelfieAgeVerificationMutation`, {
-            headers: {
-                ...authHeaders,
-                'content-type': 'application/json'
-            },
-            body: `{"variables":{"imageId":"${mediaId}"}}`,
+            headers: graphqlHeaders(),
+            body: JSON.stringify({ variables: { imageId: mediaId } }),
             method: "POST",
             credentials: 'include'
         });
@@ -570,11 +653,8 @@ async function checkTransactionResult(transactionId, attempt) {
     let resultRequest;
     try {
         resultRequest = await fetch(`${window.location.origin}/i/api/graphql/sHACVgKhyAr4KlpWm3_MMw/StartSelfieAgeVerificationStatus`, {
-            headers: {
-                ...authHeaders,
-                'content-type': 'application/json'
-            },
-            body: `{"variables":{"transactionId":"${transactionId}"}}`,
+            headers: graphqlHeaders(),
+            body: JSON.stringify({ variables: { transactionId } }),
             method: "POST",
             credentials: 'include'
         });
@@ -622,7 +702,18 @@ async function checkTransactionResult(transactionId, attempt) {
 function processFailed() {
     if (uploadMode === 'assisted') {
         mutationStarted = false;
-        appendLog('The process failed. Attach another image in the composer and retry.');
+        if (activeMediaId) {
+            consumedMediaIds.delete(activeMediaId);
+            const retryId = activeMediaId;
+            actionButton.innerText = 'Retry with the same image';
+            actionButton.disabled = false;
+            actionButton.onclick = () => {
+                actionButton.disabled = true;
+                actionButton.innerText = 'Waiting for an image upload in this tab...';
+                scheduleMediaId(retryId, 'retry');
+            };
+        }
+        appendLog('The process failed. Attach another image in the composer, or click Retry with the same image.');
     } else {
         actionButton.disabled = false;
         appendLog('The process failed. You can retry with another image.');

@@ -38,14 +38,32 @@
   }
 
   async function fileToBase64(file) {
-    const buffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-    let binary = '';
-    const chunk = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunk) {
-      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    try {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      let binary = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+      }
+      return btoa(binary);
+    } catch (arrayBufferError) {
+      // Firefox: a File received through window.postMessage from the MAIN world
+      // is a cross-compartment object. Its arrayBuffer() result can fail with
+      // "Permission denied to access property constructor"; FileReader reads
+      // the wrapped blob directly.
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error || new Error('Could not read the selected file'));
+        reader.readAsDataURL(file);
+      });
+      const comma = typeof dataUrl === 'string' ? dataUrl.indexOf(',') : -1;
+      if (comma === -1) {
+        throw new Error('Unexpected FileReader result');
+      }
+      return dataUrl.slice(comma + 1);
     }
-    return btoa(binary);
   }
 
   window.addEventListener('message', async (event) => {

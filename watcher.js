@@ -21,7 +21,7 @@
   const mediaStates = (window.__xselfiehelperMediaStates = window.__xselfiehelperMediaStates || {});
 
   function extractMediaId(text) {
-    if (!text || !/media_id/.test(text)) return null;
+    if (!text) return null;
     try {
       const data = JSON.parse(text);
       const candidates = [];
@@ -83,6 +83,14 @@
           if (!mediaStates[fid]) mediaStates[fid] = { ready: false, firstSeen: Date.now() };
           mediaStates[fid].ready = true;
           mediaStates[fid].readyAt = Date.now();
+          const isNewFid = mediaIds.indexOf(fid) === -1;
+          if (isNewFid) {
+            mediaIds.push(fid);
+            if (mediaIds.length > MAX_IDS) mediaIds.shift();
+            if (typeof window.__xselfiehelperOnMediaId === 'function') {
+              try { window.__xselfiehelperOnMediaId(fid); } catch (e) {}
+            }
+          }
         }
         return;
       }
