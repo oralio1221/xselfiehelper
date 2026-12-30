@@ -5,7 +5,7 @@ if (window.__xselfiehelperInjected) {
 window.__xselfiehelperInjected = true;
 
 //
-// xselfiehelper - selfie age-verification helper (v1.4.4)
+// xselfiehelper - selfie age-verification helper (v1.4.5)
 //
 // Flow:
 //  1. On toolbar click, capture auth headers from the page's viewer_context XHR.
@@ -363,12 +363,28 @@ function enableAssistedMode() {
     actionButton.disabled = true;
     actionButton.innerText = 'Waiting for an image upload in this tab...';
 
-    // Reuse any media id recorded before the helper was opened (upload-before-click
-    // flow or a different moment in the same tab).
+    // Reuse a media id recorded before the helper was opened (upload-before-click
+    // flow). Only consider recent uploads: reusing an old id from an earlier
+    // draft/verification can make X answer "You have already verified your age"
+    // and lock the account out of the verification flow.
+    const REUSE_MAX_AGE_MS = 10 * 60 * 1000;
     const existing = (window.__xselfiehelperMediaIds || []);
-    if (existing.length) {
+    const states = window.__xselfiehelperMediaStates || {};
+    const now = Date.now();
+    let reusable = null;
+    for (let i = existing.length - 1; i >= 0; i--) {
+        const id = existing[i];
+        const state = states[id];
+        if (!state || (now - state.firstSeen <= REUSE_MAX_AGE_MS)) {
+            reusable = id;
+            break;
+        }
+    }
+    if (reusable) {
         appendLog(`Found ${existing.length} previously observed media id(s) in this tab.`);
-        scheduleMediaId(existing[existing.length - 1], 'previously observed in this tab');
+        scheduleMediaId(reusable, 'previously observed in this tab');
+    } else if (existing.length) {
+        appendLog('Ignoring previously observed media id(s): too old to be the selfie uploaded for this run.');
     }
 }
 
@@ -488,7 +504,7 @@ async function startAgeVerification(fullMediaId, attempt) {
     let selfieRequest;
     let selfieStatus;
     try {
-        selfieRequest = await fetch("https://x.com/i/api/graphql/PNS64VQh2A8sOThhLUZGww/StartSelfieAgeVerificationMutation", {
+        selfieRequest = await fetch(`${window.location.origin}/i/api/graphql/PNS64VQh2A8sOThhLUZGww/StartSelfieAgeVerificationMutation`, {
             headers: {
                 ...authHeaders,
                 'content-type': 'application/json'
@@ -553,7 +569,7 @@ async function checkTransactionResult(transactionId, attempt) {
 
     let resultRequest;
     try {
-        resultRequest = await fetch("https://x.com/i/api/graphql/sHACVgKhyAr4KlpWm3_MMw/StartSelfieAgeVerificationStatus", {
+        resultRequest = await fetch(`${window.location.origin}/i/api/graphql/sHACVgKhyAr4KlpWm3_MMw/StartSelfieAgeVerificationStatus`, {
             headers: {
                 ...authHeaders,
                 'content-type': 'application/json'

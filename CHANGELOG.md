@@ -2,6 +2,30 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.4.5] - 2026-12-29
+
+### Fixed
+- Firefox support: the manifest only declared `background.service_worker`, which
+  Firefox does not run. Added `background.scripts` alongside it (cross-browser MV3
+  layout recommended by MDN) so the toolbar click handler and network relay load
+  in Firefox too. Chrome 111-120 reject `background.scripts` in MV3 manifests, so
+  the minimum Chrome version is now 121.
+- Firefox support: `bridge.js` used the Chrome-style callback argument to
+  `runtime.sendMessage`. Firefox's `browser.*` API is Promise-based and never
+  invokes that callback, so upload probes timed out and the helper always fell
+  back to assisted mode. It now uses the Promise API when `browser` exists.
+- Firefox support: `bridge.js` detected the selected file with `instanceof File`,
+  which can fail for a File coming from the page's MAIN world in Firefox. It now
+  checks for an `arrayBuffer()` method instead.
+- Firefox support: `watcher.js` now understands XHR responses with
+  `responseType === 'json'` and `fetch()` calls whose input is a `URL`/`Request`
+  object, so X's media upload flow is observed consistently.
+- Assisted mode only reuses recently observed media ids from the current tab.
+  Reusing an old media id from an earlier draft/verification could make X answer
+  "You have already verified your age" and lock the account out of the flow.
+- GraphQL mutation/status URLs are now built from the current page origin, so the
+  helper also works when X is opened through the legacy `twitter.com` domain.
+
 ## [1.4.4] - 2026-12-29
 
 ### Changed

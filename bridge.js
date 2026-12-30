@@ -8,6 +8,22 @@
 
   function runtimeSend(message) {
     return new Promise((resolve) => {
+      // Firefox's browser.* API is Promise-based and does not accept the
+      // Chrome-style callback argument. Passing a callback there makes
+      // sendMessage treat it as a different signature (and never call back),
+      // leaving every upload probe hanging until its timeout.
+      if (globalThis.browser && globalThis.browser.runtime) {
+        try {
+          Promise.resolve(globalThis.browser.runtime.sendMessage(message)).then(
+            (response) => resolve(response),
+            () => resolve(undefined)
+          );
+        } catch (err) {
+          resolve(undefined);
+        }
+        return;
+      }
+
       try {
         api.runtime.sendMessage(message, (response) => {
           // Explicitly read lastError to surface "extension context invalidated"
@@ -46,9 +62,17 @@
     try {
       let request = data.request;
 
-      if (request.op === 'append' && request.file instanceof File) {
+      if (
+        request.op === 'append' &&
+        request.file &&
+        typeof request.file.arrayBuffer === 'function'
+      ) {
+        // Do not rely on `instanceof File`: in Firefox the File coming from the
+        // page's MAIN world can be a cross-compartment object whose prototype is
+        // not the isolated world's File.
         const imageBase64 = await fileToBase64(request.file);
-        request = { ...request, file: undefined, imageBase64 };
+        const { file: _file, ...rest } = request;
+        request = { ...rest, imageBase64 };
       }
 
       const response = await runtimeSend({

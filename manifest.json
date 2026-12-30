@@ -2,11 +2,11 @@
   "manifest_version": 3,
   "name": "xselfiehelper",
   "short_name": "xselfiehelper",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "description": "Selfie upload helper for X's age verification flow on x.com. Click the icon to start.",
   "author": "oralio1221",
   "homepage_url": "https://github.com/oralio1221/xselfiehelper",
-  "minimum_chrome_version": "111",
+  "minimum_chrome_version": "121",
   "permissions": ["scripting", "activeTab"],
   "host_permissions": [
     "https://x.com/*",
@@ -37,7 +37,8 @@
     }
   },
   "background": {
-    "service_worker": "./background.js"
+    "service_worker": "./background.js",
+    "scripts": ["./background.js"]
   },
   "icons": {
     "16": "icons/icon16.png",

@@ -65,8 +65,14 @@
     return false;
   }
 
-  function record(url, text) {
+  function record(url, payload) {
     try {
+      const text =
+        typeof payload === 'string'
+          ? payload
+          : payload != null
+            ? (() => { try { return JSON.stringify(payload); } catch (e) { return ''; } })()
+            : '';
       const id = extractMediaId(text);
       if (!id || !isPlausibleMediaId(id)) {
         // Fallback: FINALIZE responses may not echo media_id. If the URL carries
@@ -117,6 +123,8 @@
           try {
             if (this.responseType === '' || this.responseType === 'text') {
               record(this._xshWatchUrl, this.responseText);
+            } else if (this.responseType === 'json') {
+              record(this._xshWatchUrl, this.response);
             }
           } catch (e) {}
         });
@@ -129,7 +137,14 @@
   const origFetch = window.fetch;
   if (typeof origFetch === 'function') {
     window.fetch = function (input, init) {
-      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      let url = '';
+      if (typeof input === 'string') {
+        url = input;
+      } else if (input && typeof input.url === 'string') {
+        url = input.url;
+      } else if (input != null) {
+        try { url = String(input); } catch (e) {}
+      }
       const promise = origFetch.apply(this, arguments);
       if (shouldInspect(url)) {
         try {

@@ -28,7 +28,7 @@
 
 Browser extension for [x.com](https://x.com) (and legacy `twitter.com` domains) that helps you upload a selfie to X's age-verification flow. It only provides the selfie upload helper: it does not disable or bypass the age-assurance prompt.
 
-Works in **Chrome** (111+) and **Firefox** (128+).
+Works in **Chrome** (121+) and **Firefox** (128+).
 
 ## How it works
 
